@@ -37,15 +37,19 @@ __global__ void online_max_sum(const float *input, float *output_max,
   int lane_id = threadIdx.x % warpSize;
 
   int idx = blockDim.x * blockIdx.x + threadIdx.x;
-  float local_max = -INFINITY;
-  float local_sum = 0.0;
+  float2 init;
+
+  init.x = -INFINITY;
+  init.y = 0.0;
   extern __shared__ float2 partials[];
+  if (threadIdx.x < 32)
+    partials[threadIdx.x] = init;
 
   if (idx < N) {
-    local_max = input[idx];
-    local_sum = 1.0f;
+    init.x = input[idx];
+    init.y = 1.0f;
   }
-  float2 reduced = warp_reduce(local_max, local_sum);
+  float2 reduced = warp_reduce(init.x, init.y);
   if (lane_id == 0) {
     partials[warp_idx] = reduced;
   }
