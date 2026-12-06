@@ -15,6 +15,10 @@ __device__ __inline__ float2 warp_reduce(float max, float sum) {
   for (int stride = warpSize / 2; stride > 0; stride /= 2) {
     float remote_max = __shfl_down_sync(0xffffffff, max, stride);
     float remote_sum = __shfl_down_sync(0xffffffff, sum, stride);
+    if (max == -INFINITY) {
+      max = remote_max;
+      sum = remote_sum;
+    }
     float new_max = fmax(max, remote_max);
     sum =
         sum * __expf(max - new_max) + remote_sum * __expf(remote_max - new_max);
@@ -109,10 +113,10 @@ void onlineMaxSum(const float *input_h, float *output_max_h,
   onlineMaxSumLaunch(input_d, output_max_d, output_sum_d, n, block_size);
   CUDA_CHECK(cudaGetLastError());
 
-  CUDA_CHECK(
-      cudaMemcpy(output_max_h, output_max_d, out_bytes, cudaMemcpyDeviceToHost));
-  CUDA_CHECK(
-      cudaMemcpy(output_sum_h, output_sum_d, out_bytes, cudaMemcpyDeviceToHost));
+  CUDA_CHECK(cudaMemcpy(output_max_h, output_max_d, out_bytes,
+                        cudaMemcpyDeviceToHost));
+  CUDA_CHECK(cudaMemcpy(output_sum_h, output_sum_d, out_bytes,
+                        cudaMemcpyDeviceToHost));
 
   CUDA_CHECK(cudaFree(input_d));
   CUDA_CHECK(cudaFree(output_max_d));
