@@ -1,0 +1,26 @@
+[project]
+name = "gpu-tests"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "ninja",
+    "numpy",
+    "marimo>=0.25.2",
+    "matplotlib>=3.10.9",
+    "kornia>=0.8.2",
+    "pandas>=2.3.3",
+]
+
+[tool.uv]
+package = false
+
+# The system toolkit is CUDA 13.x, and torch only builds extensions when the
+# CUDA major versions match, so pull torch from the cu130 index.
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu130" }
