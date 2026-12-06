@@ -18,11 +18,12 @@ __device__ __inline__ float2 warp_reduce(float max, float sum) {
     if (max == -INFINITY) {
       max = remote_max;
       sum = remote_sum;
+    } else {
+      float new_max = fmax(max, remote_max);
+      sum = sum * __expf(max - new_max) +
+            remote_sum * __expf(remote_max - new_max);
+      max = new_max;
     }
-    float new_max = fmax(max, remote_max);
-    sum =
-        sum * __expf(max - new_max) + remote_sum * __expf(remote_max - new_max);
-    max = new_max;
   }
   float2 ret_val;
   ret_val.x = max;
