@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import subprocess
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -38,9 +39,11 @@ def _set_slider_bounds(slider: widgets.IntRangeSlider, lo: int, hi: int) -> None
     slider.max = hi
 
 
-def explorer(root: str | Path | None = None) -> None:
+def explorer(root: str | Path | None = None, show_git_pull: bool = False, auto_build: bool = False) -> None:
     """Display the interactive kernel explorer inside a Jupyter / Colab cell."""
     repo_root = Path(root).resolve() if root is not None else Path.cwd().resolve()
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
     kernels = explore.discover_kernels(repo_root)
     if not kernels:
         display(Markdown(f"**No kernels found under `{repo_root}`** (expected `*/test.py`)."))
@@ -48,18 +51,18 @@ def explorer(root: str | Path | None = None) -> None:
 
     state: dict = {"spec": None, "sweep": None, "updating": False}
 
-    # --- Top bar: kernel picker + sync/rebuild buttons ---
+    # --- Top bar: kernel picker + rebuild button(s) ---
     kernel_dd = widgets.Dropdown(options=kernels, value=kernels[0], description="kernel:")
+    rebuild_btn = widgets.Button(
+        description="Build / Rebuild",
+        button_style="primary",
+        tooltip="Rescan kernel folders and compile the selected kernel",
+        icon="refresh",
+    )
     pull_btn = widgets.Button(
         description="Pull & Rebuild",
-        button_style="primary",
         tooltip="Run git pull --ff-only and rebuild the selected kernel",
         icon="download",
-    )
-    rebuild_btn = widgets.Button(
-        description="Rebuild",
-        tooltip="Recompile the selected kernel without pulling from git",
-        icon="refresh",
     )
     status_out = widgets.Output()
 
@@ -137,13 +140,10 @@ def explorer(root: str | Path | None = None) -> None:
             if state["sweep"] is None:
                 display(Markdown("Click **Run benchmark** to time the sweep."))
                 return
-            peak = explore.gpu_peak(metric_dd.value)
             fig = explore.plot(
                 state["sweep"],
                 metric_dd.value,
                 ref_label=getattr(spec, "baseline_label", "torch"),
-                peak=peak,
-                bytes_moved=spec.bytes_moved,
             )
             display(fig)
             plt.close(fig)
@@ -178,9 +178,25 @@ def explorer(root: str | Path | None = None) -> None:
         finally:
             sweep_btn.disabled = False
 
+    def show_unbuilt(*_) -> None:
+        if state["updating"]:
+            return
+        state["spec"] = None
+        state["sweep"] = None
+        compare_btn.disabled = True
+        sweep_btn.disabled = True
+        with status_out:
+            clear_output(wait=True)
+            display(Markdown(f"Selected `{kernel_dd.value}`. Click **Build / Rebuild** to compile."))
+        for out in (check_out, compare_out, sweep_out):
+            with out:
+                clear_output()
+
     def load_and_render(pull: bool = False) -> None:
         pull_btn.disabled = True
         rebuild_btn.disabled = True
+        compare_btn.disabled = True
+        sweep_btn.disabled = True
         try:
             with status_out:
                 clear_output(wait=True)
@@ -189,15 +205,16 @@ def explorer(root: str | Path | None = None) -> None:
                     print(f"[git pull] {git_msg}")
                     if not ok:
                         print("(continuing with local files)")
-                    fresh_kernels = explore.discover_kernels(repo_root)
-                    if fresh_kernels and list(kernel_dd.options) != fresh_kernels:
-                        prev = kernel_dd.value
-                        state["updating"] = True
-                        try:
-                            kernel_dd.options = fresh_kernels
-                            kernel_dd.value = prev if prev in fresh_kernels else fresh_kernels[0]
-                        finally:
-                            state["updating"] = False
+
+                fresh_kernels = explore.discover_kernels(repo_root)
+                if fresh_kernels and list(kernel_dd.options) != fresh_kernels:
+                    prev = kernel_dd.value
+                    state["updating"] = True
+                    try:
+                        kernel_dd.options = fresh_kernels
+                        kernel_dd.value = prev if prev in fresh_kernels else fresh_kernels[0]
+                    finally:
+                        state["updating"] = False
 
                 kname = kernel_dd.value
                 print(f"Building {kname}...")
@@ -254,13 +271,15 @@ def explorer(root: str | Path | None = None) -> None:
                 except Exception:
                     traceback.print_exc()
 
+            compare_btn.disabled = False
+            sweep_btn.disabled = False
             render_compare()
             render_sweep_plot()
         finally:
             pull_btn.disabled = False
             rebuild_btn.disabled = False
 
-    kernel_dd.observe(lambda change: None if state["updating"] else load_and_render(pull=False), names="value")
+    kernel_dd.observe(show_unbuilt, names="value")
     pull_btn.on_click(lambda _: load_and_render(pull=True))
     rebuild_btn.on_click(lambda _: load_and_render(pull=False))
 
@@ -271,10 +290,14 @@ def explorer(root: str | Path | None = None) -> None:
     metric_dd.observe(render_sweep_plot, names="value")
     sweep_btn.on_click(run_sweep)
 
+    top_controls = [kernel_dd, rebuild_btn]
+    if show_git_pull:
+        top_controls.append(pull_btn)
+
     ui = widgets.VBox(
         [
             widgets.HTML("<h2>Kernel explorer</h2>"),
-            widgets.HBox([kernel_dd, pull_btn, rebuild_btn]),
+            widgets.HBox(top_controls),
             status_out,
             check_out,
             widgets.HTML("<h3>Compare: mine vs ref on one input</h3>"),
@@ -286,4 +309,7 @@ def explorer(root: str | Path | None = None) -> None:
         ]
     )
     display(ui)
-    load_and_render(pull=False)
+    if auto_build:
+        load_and_render(pull=False)
+    else:
+        show_unbuilt()

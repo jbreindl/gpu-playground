@@ -42,14 +42,14 @@ def _(mo):
 def _(ROOT, explore, mo):
     _kernels = explore.discover_kernels(ROOT)
     kernel = mo.ui.dropdown(_kernels, value=_kernels[0], label="kernel")
-    rebuild = mo.ui.run_button(label="Rebuild kernel")
+    rebuild = mo.ui.run_button(label="Build / Rebuild")
     mo.hstack([kernel, rebuild], justify="start")
     return kernel, rebuild
 
 
 @app.cell
 def _(explore, kernel, mo, rebuild):
-    rebuild  # clicking the button re-runs this cell
+    mo.stop(not rebuild.value, mo.md(f"Selected `{kernel.value}`. Click **Build / Rebuild** to compile."))
     with mo.status.spinner(f"building {kernel.value}..."):
         # load_spec reloads test.py, which recompiles the .cu if it changed
         spec = explore.load_spec(kernel.value)
@@ -122,9 +122,7 @@ def _(explore, k_range, mo, run_sweep, spec):
 
 @app.cell
 def _(explore, metric, mo, spec, sweep):
-    _peak = explore.gpu_peak(metric.value)
-    _fig = explore.plot(sweep, metric.value, ref_label=getattr(spec, "baseline_label", "torch"),
-                        peak=_peak, bytes_moved=spec.bytes_moved)
+    _fig = explore.plot(sweep, metric.value, ref_label=getattr(spec, "baseline_label", "torch"))
     mo.vstack([mo.md("## Sweep"), _fig, mo.ui.table(sweep, selection=None)])
     return
 
