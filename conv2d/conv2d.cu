@@ -10,7 +10,7 @@
 #endif
 
 #define OUTPUT_TILE_W 32
-#define OUTPUT_TILE_H 8
+#define OUTPUT_TILE_H 4
 
 __constant__ float K[31 * 31];
 
@@ -53,11 +53,11 @@ __global__ void conv2d_kernel(const float *input, float *output, int h, int w,
   if (out_row < h && out_col < w) {
     float acc = 0;
     for (int m = -r; m < r + 1; m++) {
+      int in_row_offset = (m + s_row_base) * input_tile_width;
+      int k_row_offset = (m + r) * kernel_size;
       for (int n = -r; n < r + 1; n++) {
-        int in_row = m + s_row_base;
         int in_col = n + s_col_base;
-        acc += K[(m + r) * kernel_size + (n + r)] *
-               s_input[in_row * input_tile_width + in_col];
+        acc += K[k_row_offset + (n + r)] * s_input[in_row_offset + in_col];
       }
     }
     output[out_row * w + out_col] = acc;
