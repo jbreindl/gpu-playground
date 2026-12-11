@@ -9,7 +9,8 @@
 #include <torch/types.h>
 #endif
 
-#define OUTPUT_TILE 16
+#define OUTPUT_TILE_W 32
+#define OUTPUT_TILE_H 8
 
 __constant__ float K[31 * 31];
 
@@ -18,28 +19,30 @@ __global__ void conv2d_kernel(const float *input, float *output, int h, int w,
   // set up shared memory
   extern __shared__ float s_input[];
   int kernel_size = 2 * r + 1;
-  int input_tile_width = OUTPUT_TILE + kernel_size - 1;
-  int input_tile_size = input_tile_width * input_tile_width;
-  int block_size = blockDim.x * blockDim.y;
+  int input_tile_width = OUTPUT_TILE_W + kernel_size - 1;
+  int input_tile_height = OUTPUT_TILE_H + kernel_size - 1;
 
-  int row = threadIdx.y + blockDim.y * blockIdx.y;
-  int col = threadIdx.x + blockDim.x * blockIdx.x;
-  int tid = threadIdx.y * blockDim.x + threadIdx.x;
+  int out_row = threadIdx.y + blockDim.y * blockIdx.y;
+  int out_col = threadIdx.x + blockDim.x * blockIdx.x;
 
-  int tile_r0 = blockIdx.y * OUTPUT_TILE - r;
-  int tile_c0 = blockIdx.x * OUTPUT_TILE - r;
+  int tile_r0 = blockIdx.y * OUTPUT_TILE_H - r;
+  int tile_c0 = blockIdx.x * OUTPUT_TILE_W - r;
 
   // load into shared memory
-  for (int i = tid; i < input_tile_size; i += block_size) {
-    int local_r = i / input_tile_width;
-    int local_c = i % input_tile_width;
-    int global_r = tile_r0 + local_r;
-    int global_c = tile_c0 + local_c;
+  for (int in_row = threadIdx.y; in_row < input_tile_height;
+       in_row += blockDim.y) {
+    int global_r = tile_r0 + in_row;
 
-    if (global_r >= 0 && global_r < h && global_c >= 0 && global_c < w) {
-      s_input[i] = input[global_r * w + global_c];
-    } else {
-      s_input[i] = 0.0f;
+    for (int in_col = threadIdx.x; in_col < input_tile_width;
+         in_col += blockDim.x) {
+      int global_c = tile_c0 + in_col;
+      int s_idx = in_row * input_tile_width + in_col;
+
+      if (global_r >= 0 && global_r < h && global_c >= 0 && global_c < w) {
+        s_input[s_idx] = input[global_r * w + global_c];
+      } else {
+        s_input[s_idx] = 0.0f;
+      }
     }
   }
   __syncthreads();
@@ -47,7 +50,7 @@ __global__ void conv2d_kernel(const float *input, float *output, int h, int w,
   int s_col_base = threadIdx.x + r;
 
   // do computation
-  if (row < h && col < w) {
+  if (out_row < h && out_col < w) {
     float acc = 0;
     for (int m = -r; m < r + 1; m++) {
       for (int n = -r; n < r + 1; n++) {
@@ -57,21 +60,23 @@ __global__ void conv2d_kernel(const float *input, float *output, int h, int w,
                s_input[in_row * input_tile_width + in_col];
       }
     }
-    output[row * w + col] = acc;
+    output[out_row * w + out_col] = acc;
   }
 }
 
 // f_d holds the (2r+1)^2 filter, row-major.
 void conv2dLaunch(const float *x_d, const float *f_h, float *y_d, int h, int w,
                   int r, cudaStream_t stream = 0) {
-  dim3 threadsPerBlock(OUTPUT_TILE, OUTPUT_TILE);
+  dim3 threadsPerBlock(OUTPUT_TILE_W, OUTPUT_TILE_H);
   dim3 blocksPerGrid((w + threadsPerBlock.x - 1) / threadsPerBlock.x,
                      (h + threadsPerBlock.y - 1) / threadsPerBlock.y);
 
-  int input_tile_width = OUTPUT_TILE + (2 * r + 1) - 1;
-  int input_tile_size = input_tile_width * input_tile_width;
+  int kernel_size = (2 * r + 1);
+  int input_tile_width = OUTPUT_TILE_W + kernel_size - 1;
+  int input_tile_height = OUTPUT_TILE_H + kernel_size - 1;
+  int input_tile_size = input_tile_width * input_tile_height;
   size_t smem = input_tile_size * sizeof(float);
-  cudaMemcpyToSymbol(K, f_h, (2 * r + 1) * (2 * r + 1) * sizeof(float), 0,
+  cudaMemcpyToSymbol(K, f_h, kernel_size * kernel_size * sizeof(float), 0,
                      cudaMemcpyDeviceToDevice);
   conv2d_kernel<<<blocksPerGrid, threadsPerBlock, smem>>>(x_d, y_d, h, w, r);
   cudaDeviceSynchronize();
