@@ -1,5 +1,3 @@
-# CLAUDE.md
-
 This is an educational repo for learning to write CUDA, following along with
 *Programming Massively Parallel Processors* (PMPP).
 
