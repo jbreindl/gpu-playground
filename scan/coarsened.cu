@@ -1,0 +1,40 @@
+#include <cuda_runtime.h>
+
+#include "cuda_check.cuh"
+
+// Torch headers sit up here so clangd caches them in the preamble.
+#ifdef TORCH_EXTENSION_NAME
+#include <c10/cuda/CUDAException.h>
+#include <c10/cuda/CUDAStream.h>
+#include <torch/types.h>
+#endif
+
+// TODO: coarsened / vectorized inclusive scan kernel(s)
+
+void scanLaunch(const float *x_d, float *y_d, int n, cudaStream_t stream = 0) {
+  (void)x_d;
+  (void)y_d;
+  (void)n;
+  (void)stream;
+  // TODO: launch kernel(s)
+}
+
+#ifdef TORCH_EXTENSION_NAME
+// ---- torch entry point (compiled only via load_inline) ----
+torch::Tensor scan(torch::Tensor x) {
+  TORCH_CHECK(x.is_cuda(), "input must be a CUDA tensor");
+  TORCH_CHECK(x.scalar_type() == torch::kFloat32, "input must be float32");
+  TORCH_CHECK(x.dim() == 1, "input must be 1D");
+
+  x = x.contiguous();
+  auto y = torch::empty_like(x);
+  if (x.numel() == 0) {
+    return y;
+  }
+
+  scanLaunch(x.data_ptr<float>(), y.data_ptr<float>(),
+             static_cast<int>(x.numel()), at::cuda::getCurrentCUDAStream());
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return y;
+}
+#endif
