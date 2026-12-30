@@ -15,7 +15,7 @@ import pandas as pd
 import torch
 from IPython.display import HTML, Markdown, clear_output, display
 
-from common import explore
+from common import explore, harness
 
 
 def _git_pull(root: Path) -> tuple[bool, str]:
@@ -230,7 +230,7 @@ def explorer(root: str | Path | None = None, show_git_pull: bool = False, auto_b
                             clear_output()
                     return
                 dt = time.perf_counter() - t0
-                gpu = torch.cuda.get_device_name() if torch.cuda.is_available() else "no CUDA device"
+                gpu = harness.device_name()
                 print(f"Ready: {kname} ({dt:.2f}s) on {gpu}")
 
             state["spec"] = spec

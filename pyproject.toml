@@ -3,7 +3,8 @@ name = "gpu-tests"
 version = "0.1.0"
 requires-python = ">=3.10"
 dependencies = [
-    "torch",
+    "torch>=2.9",
+    "helion",
     "ninja",
     "numpy",
     "marimo>=0.25.2",
@@ -15,12 +16,15 @@ dependencies = [
 [tool.uv]
 package = false
 
-# The system toolkit is CUDA 13.x, and torch only builds extensions when the
-# CUDA major versions match, so pull torch from the cu130 index.
+# On Linux/Windows the system toolkit is CUDA 13.x, and torch only builds
+# extensions when the CUDA major versions match, so pull torch from the cu130
+# index there. On macOS, omit the index so uv uses PyPI (which includes MPS).
 [[tool.uv.index]]
 name = "pytorch-cu130"
 url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
 [tool.uv.sources]
-torch = { index = "pytorch-cu130" }
+torch = [
+    { index = "pytorch-cu130", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]

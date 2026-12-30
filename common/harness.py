@@ -1,13 +1,16 @@
 """Shared helpers for loading the per-kernel .cu files into torch and timing them."""
 
+import functools
 import hashlib
 import json
 import os
+import platform
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -392,28 +395,107 @@ def run_sanitizer(
         )
 
 
+def default_device() -> torch.device:
+    """Best available accelerator (`cuda`, then `mps`, else `cpu`)."""
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+@functools.lru_cache(maxsize=1)
+def _macos_chip_name() -> str:
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.check_output(
+                ["sysctl", "-n", "machdep.cpu.brand_string"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            if out:
+                return f"{out} (MPS)"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return "Apple MPS"
+
+
+def device_name(device: torch.device | str | None = None) -> str:
+    """Human-readable name of `device` (or `default_device()` if omitted)."""
+    dev = default_device() if device is None else torch.device(device)
+    if dev.type == "cuda" and torch.cuda.is_available():
+        return torch.cuda.get_device_name(dev)
+    if dev.type == "mps":
+        return _macos_chip_name()
+    return platform.processor() or "CPU"
+
+
+def _infer_device(args: tuple) -> torch.device:
+    """Find the device of the first Tensor in `args`, falling back to `default_device()`."""
+    stack = list(args)
+    while stack:
+        item = stack.pop(0)
+        if isinstance(item, torch.Tensor):
+            return item.device
+        if isinstance(item, (tuple, list)):
+            stack[0:0] = list(item)
+        elif isinstance(item, dict):
+            stack[0:0] = list(item.values())
+    return default_device()
+
+
 def bench(fn: Callable, *args, warmup: int = 5, iters: int = 100, flush_l2: bool = True) -> float:
-    """Average milliseconds per call, measured with CUDA events.
+    """Average milliseconds per call (CUDA events on CUDA; synchronized wall clock on MPS/CPU).
 
     With flush_l2, a buffer larger than L2 is overwritten before every call, so
     inputs are read from DRAM rather than left over in cache from the previous
     iteration. Without it, small inputs report L2 bandwidth, not DRAM bandwidth.
     """
+    dev = _infer_device(args)
+
+    if dev.type == "cuda":
+        for _ in range(warmup):
+            fn(*args)
+
+        flush = None
+        if flush_l2:
+            l2_bytes = torch.cuda.get_device_properties(dev).L2_cache_size
+            flush = torch.empty(2 * l2_bytes, dtype=torch.uint8, device=dev)
+
+        starts = [torch.cuda.Event(enable_timing=True) for _ in range(iters)]
+        ends = [torch.cuda.Event(enable_timing=True) for _ in range(iters)]
+        for start, end in zip(starts, ends):
+            if flush is not None:
+                flush.zero_()  # outside the timed region
+            start.record()
+            fn(*args)
+            end.record()
+        torch.cuda.synchronize(dev)
+        return sum(s.elapsed_time(e) for s, e in zip(starts, ends)) / iters
+
+    if dev.type == "mps":
+        for _ in range(warmup):
+            fn(*args)
+        torch.mps.synchronize()
+
+        flush = torch.empty(64 << 20, dtype=torch.uint8, device=dev) if flush_l2 else None
+        # MPS Event.elapsed_time() tracks command-buffer completion times and can
+        # raise "End event was not recorded after start event" when start/end land
+        # on the same buffer, so time synchronized host wall clock instead.
+        total_s = 0.0
+        for _ in range(iters):
+            if flush is not None:
+                flush.zero_()  # outside the timed region
+                torch.mps.synchronize()
+            t0 = time.perf_counter()
+            fn(*args)
+            torch.mps.synchronize()
+            total_s += time.perf_counter() - t0
+        return total_s * 1e3 / iters
+
     for _ in range(warmup):
         fn(*args)
-
-    flush = None
-    if flush_l2:
-        l2_bytes = torch.cuda.get_device_properties(torch.cuda.current_device()).L2_cache_size
-        flush = torch.empty(2 * l2_bytes, dtype=torch.uint8, device="cuda")
-
-    starts = [torch.cuda.Event(enable_timing=True) for _ in range(iters)]
-    ends = [torch.cuda.Event(enable_timing=True) for _ in range(iters)]
-    for start, end in zip(starts, ends):
-        if flush is not None:
-            flush.zero_()  # outside the timed region
-        start.record()
+    t0 = time.perf_counter()
+    for _ in range(iters):
         fn(*args)
-        end.record()
-    torch.cuda.synchronize()
-    return sum(s.elapsed_time(e) for s, e in zip(starts, ends)) / iters
+    return (time.perf_counter() - t0) * 1e3 / iters

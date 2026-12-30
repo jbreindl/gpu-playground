@@ -28,7 +28,7 @@ from typing import Callable, Sequence
 import matplotlib.pyplot as plt
 import torch
 
-from common.harness import bench
+from common.harness import bench, device_name as active_device_name
 
 T4_PEAK_GBS = 320  # GDDR6 bandwidth from the T4 spec sheet
 T4_PEAK_GFLOPS = 8100  # FP32 (non-tensor-core) from the T4 spec sheet
@@ -54,9 +54,7 @@ _GPU_PEAKS: list[tuple[str, dict[str, float]]] = [
 def gpu_peak(metric: str, device_name: str | None = None) -> float | None:
     """Spec-sheet peak for `metric` ("gbs" or "gflops") on the active GPU, or None."""
     if device_name is None:
-        if not torch.cuda.is_available():
-            return None
-        device_name = torch.cuda.get_device_name()
+        device_name = active_device_name()
     for needle, specs in _GPU_PEAKS:
         if needle in device_name:
             return specs.get(metric)
@@ -69,9 +67,13 @@ def discover_kernels(root: str | Path) -> list[str]:
 
 
 def load_spec(kernel: str):
-    """Import (or reload) `<kernel>.test`, picking up newly pulled directories and `.cu` edits."""
+    """Import (or reload) `<kernel>.test`, picking up newly pulled directories and edits."""
     importlib.invalidate_caches()
+    prefix = f"{kernel}."
     mod_name = f"{kernel}.test"
+    for name in sorted(n for n in list(sys.modules) if n.startswith(prefix) and n != mod_name):
+        if sys.modules.get(name) is not None:
+            importlib.reload(sys.modules[name])
     if mod_name in sys.modules:
         return importlib.reload(sys.modules[mod_name])
     return importlib.import_module(mod_name)
@@ -88,6 +90,12 @@ def ops_of(spec) -> dict[str, Callable]:
 
 def _as_ops(fn: Callable | dict[str, Callable]) -> dict[str, Callable]:
     return fn if isinstance(fn, dict) else {"mine": fn}
+
+
+def _to_double(x: torch.Tensor) -> torch.Tensor:
+    """Cast to float64 without failing on MPS (which does not support float64)."""
+    x = x.detach()
+    return x.cpu().double() if x.device.type == "mps" else x.double()
 
 
 def check(fn: Callable | dict[str, Callable], ref: Callable, make_inputs: Callable, sizes: Sequence[int],
@@ -108,7 +116,7 @@ def check(fn: Callable | dict[str, Callable], ref: Callable, make_inputs: Callab
                 ok, msg = True, ""
             except AssertionError as e:
                 ok, msg = False, str(e).splitlines()[0]
-            err = (out.double() - expected.double()).abs().max().item() if out.shape == expected.shape else float("nan")
+            err = (_to_double(out) - _to_double(expected)).abs().max().item() if out.shape == expected.shape else float("nan")
             row = {"n": n, "ok": ok, "max abs error": err, "message": msg}
             rows.append(row if len(ops) == 1 else {"op": name, **row})
     return rows
@@ -133,7 +141,7 @@ def compare(fn: Callable, ref: Callable, args: tuple, rtol: float | None = None,
 
     if rtol is None:
         rtol, atol = _DEFAULT_TOL.get(expected.dtype, (0, 0))
-    a, b = out.double(), expected.double()
+    a, b = _to_double(out), _to_double(expected)
     err = (a - b).abs()
     bad = ~torch.isclose(a, b, rtol=rtol, atol=atol, equal_nan=True)
     idx = bad.nonzero()
@@ -150,7 +158,7 @@ def diff_plot(out: torch.Tensor, expected: torch.Tensor):
     along the rows (e.g. a (3, h, w) image becomes (3h, w), channel by channel).
     """
     def as_2d(x):
-        x = x.detach().double().cpu()
+        x = x.detach().cpu().double()
         return x.reshape(1, -1) if x.dim() < 2 else x.reshape(-1, x.shape[-1])
 
     mine, want = as_2d(out), as_2d(expected)
@@ -210,7 +218,7 @@ def plot(rows: list[dict], metric: str = "gbs", ref_label: str = "torch",
     ax.plot(ns, [r[f"ref_{metric}"] for r in rows], marker="s", label=ref_label)
     if peak is not None:
         ax.axhline(peak, color="gray", linestyle="--", label=f"peak ({peak:g})")
-    if bytes_moved is not None:
+    if bytes_moved is not None and torch.cuda.is_available():
         # First size whose data no longer fits in L2: left of it, cache effects
         # can still flatter results (bench flushes L2, but writes can land there).
         l2 = torch.cuda.get_device_properties(0).L2_cache_size
@@ -222,7 +230,7 @@ def plot(rows: list[dict], metric: str = "gbs", ref_label: str = "torch",
         ax.set_yscale("log")
     ax.set_xlabel("n")
     ax.set_ylabel(labels[metric])
-    ax.set_title(torch.cuda.get_device_name())
+    ax.set_title(active_device_name())
     ax.grid(True, which="both", alpha=0.3)
     ax.legend()
     return fig
